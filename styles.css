@@ -105,3 +105,7 @@ body.world-active .world-hud strong{color:#80eff7}
 @keyframes pause-arrive{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(max-width:540px){.world-hud{left:10px!important;top:10px!important;padding:8px 10px!important}.world-pause-button{right:10px;top:10px;padding:9px 11px}.pause-card{padding:22px 17px}.pause-card h2{font-size:27px}.pause-actions{grid-template-columns:1fr}.pause-resume{grid-column:auto}.pause-bottom{align-items:flex-start;flex-direction:column}.pause-bottom button{padding:6px 0}}
 @media(prefers-reduced-motion:reduce){.pause-card{animation:none}.pause-action,.world-pause-button{transition:none}}
+
+.world-top-button{position:absolute;right:132px;top:20px;z-index:20;pointer-events:auto;border:1px solid #6bdff077;border-radius:10px;background:#081321c9;color:#d9faff;padding:10px 14px;font-size:10px;font-weight:750;letter-spacing:1.2px;cursor:pointer;backdrop-filter:blur(12px);box-shadow:0 6px 30px #0006;transition:.18s}
+.world-top-button:hover{border-color:#80eff7;background:#123043;box-shadow:0 0 24px #53e7f52c}
+@media(max-width:540px){.world-top-button{right:104px;top:62px;padding:8px 10px;font-size:9px}}
