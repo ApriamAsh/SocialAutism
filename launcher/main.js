@@ -82,33 +82,52 @@ function saveLauncherConfig(config) {
   fs.renameSync(temp, target);
 }
 function defaultInstallPath() {
-  return path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'Programs', 'Social Atlas', 'Social Atlas.exe');
+  const local = process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local');
+  return path.join(local, 'Programs', 'Social Atlas', 'Social Atlas.exe');
+}
+function isValidInstall(executablePath) {
+  if (!executablePath || typeof executablePath !== 'string') return false;
+  try {
+    const resolved = path.resolve(executablePath.replace(/^"|"$/g, ''));
+    return /^Social Atlas\.exe$/i.test(path.basename(resolved)) &&
+      fs.existsSync(resolved) && fs.statSync(resolved).isFile();
+  } catch { return false; }
+}
+function queryRegistryValue(key, valueName) {
+  const result = spawnSync('reg.exe', ['query', key, '/v', valueName], {
+    encoding: 'utf8', windowsHide: true
+  });
+  return result.status === 0 ? (result.stdout || '') : '';
 }
 function registryInstallPath() {
   if (process.platform !== 'win32') return null;
-  // Electron-builder's per-user NSIS installer registers the application here.
   const roots = [
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
     'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
     'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
   ];
   for (const root of roots) {
-    const result = spawnSync('reg.exe', ['query', root, '/s', '/f', 'Social Atlas'], { encoding: 'utf8', windowsHide: true });
-    const output = result.stdout || '';
-    const keys = [...output.matchAll(/^HKEY[^\\r\\n]+/gm)].map(match => match[0]);
+    // Enumerate uninstall entries instead of searching text and accidentally
+    // treating a partial registry key as an installation directory.
+    const result = spawnSync('reg.exe', ['query', root, '/s'], {
+      encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024
+    });
+    const keys = [...(result.stdout || '').matchAll(/^HKEY[^\\r\\n]+/gm)].map(match => match[0]);
     for (const key of keys) {
-      const details = spawnSync('reg.exe', ['query', key, '/v', 'InstallLocation'], { encoding: 'utf8', windowsHide: true }).stdout || '';
-      const match = details.match(/InstallLocation\s+REG_SZ\s+(.+)/i);
-      if (match) {
-        const candidate = path.join(match[1].trim(), 'Social Atlas.exe');
-        if (fs.existsSync(candidate)) return candidate;
-      }
-      const icon = spawnSync('reg.exe', ['query', key, '/v', 'DisplayIcon'], { encoding: 'utf8', windowsHide: true }).stdout || '';
-      const iconMatch = icon.match(/DisplayIcon\s+REG_SZ\s+(.+?Social Atlas\.exe)/i);
-      if (iconMatch) {
-        const candidate = iconMatch[1].trim().replace(/^"|"$/g, '');
-        if (fs.existsSync(candidate)) return candidate;
-      }
+      const displayName = queryRegistryValue(key, 'DisplayName')
+        .match(/DisplayName\\s+REG_SZ\\s+(.+)/i)?.[1]?.trim();
+      if (!displayName || !/^Social Atlas$/i.test(displayName)) continue;
+
+      const location = queryRegistryValue(key, 'InstallLocation')
+        .match(/InstallLocation\\s+REG_SZ\\s+(.+)/i)?.[1]?.trim().replace(/^"|"$/g, '');
+      const icon = queryRegistryValue(key, 'DisplayIcon')
+        .match(/DisplayIcon\\s+REG_SZ\\s+(.+?Social Atlas\\.exe)/i)?.[1]?.trim().replace(/^"|"$/g, '');
+      const candidates = [
+        icon,
+        location ? path.join(location, 'Social Atlas.exe') : null
+      ].filter(Boolean);
+      const found = candidates.find(isValidInstall);
+      if (found) return path.resolve(found);
     }
   }
   return null;
@@ -116,20 +135,32 @@ function registryInstallPath() {
 function installPath() {
   const config = readLauncherConfig();
   const saved = typeof config.installPath === 'string' ? config.installPath : '';
-  if (saved && fs.existsSync(saved)) return saved;
-  const candidates = [defaultInstallPath(), registryInstallPath()].filter(Boolean);
-  const found = candidates.find(candidate => fs.existsSync(candidate));
-  if (found) {
-    saveLauncherConfig({ ...config, installPath: found, lastKnownInstallDirectory: path.dirname(found) });
-    return found;
+  // Trust a saved path only while the actual executable still exists.
+  if (isValidInstall(saved)) return path.resolve(saved);
+
+  // Recover installations made by older launchers or installed into a custom
+  // directory by reading the Windows uninstall registration.
+  const registered = registryInstallPath();
+  if (registered) {
+    const recovered = path.resolve(registered);
+    saveLauncherConfig({ ...config, installPath: recovered, lastKnownInstallDirectory: path.dirname(recovered) });
+    return recovered;
   }
-  return saved || defaultInstallPath();
+
+  const fallback = defaultInstallPath();
+  if (isValidInstall(fallback)) {
+    saveLauncherConfig({ ...config, installPath: fallback, lastKnownInstallDirectory: path.dirname(fallback) });
+    return fallback;
+  }
+  // Preserve the last known path for the Locate Installation flow, but do not
+  // report it as installed unless the executable is actually present.
+  return saved || fallback;
 }
-function installed() { return fs.existsSync(installPath()); }
+function installed() { return isValidInstall(installPath()); }
 function rememberInstallPath(executablePath) {
   const normalized = path.resolve(executablePath);
-  if (!fs.existsSync(normalized) || !/Social Atlas\.exe$/i.test(normalized)) {
-    throw new Error('That file does not look like the Social Atlas application executable.');
+  if (!isValidInstall(normalized)) {
+    throw new Error('Please select the Social Atlas.exe application file.');
   }
   const config = readLauncherConfig();
   saveLauncherConfig({ ...config, installPath: normalized, lastKnownInstallDirectory: path.dirname(normalized) });
@@ -214,7 +245,10 @@ ipcMain.handle('launcher:self-update', async () => {
 
 ipcMain.handle('launcher:launch', async () => {
   const target = installPath();
-  if (!fs.existsSync(target)) return { ok: false, message: 'Social Atlas is not installed yet. Use Install / Update first.' };
+  if (!isValidInstall(target)) return { ok: false, message: 'Social Atlas was not found. Use Locate Installation to select the existing Social Atlas.exe, or install it once if it is genuinely missing.' };
+  // Refresh the saved path on every successful launch so future starts can
+  // find the same copy without asking the user to reinstall.
+  rememberInstallPath(target);
   const child = spawn(target, [], { detached: true, stdio: 'ignore' });
   child.unref();
   return { ok: true };
@@ -266,7 +300,7 @@ ipcMain.handle('launcher:install', async () => {
     fs.renameSync(temp, final);
     temp = null;
     const existingExecutable = installPath();
-    const existingDirectory = fs.existsSync(existingExecutable) ? path.dirname(existingExecutable) : null;
+    const existingDirectory = installed() ? path.dirname(existingExecutable) : null;
     send('launcher:progress', { phase: 'install', percent: 100, message: existingDirectory ? 'Opening updater for your existing installation…' : 'Opening Social Atlas installer…' });
     // NSIS installs into the remembered directory. Running this code happens only
     // after the user explicitly presses Install / Update; startup never invokes it.
