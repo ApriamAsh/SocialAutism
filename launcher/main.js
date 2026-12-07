@@ -112,16 +112,16 @@ function registryInstallPath() {
     const result = spawnSync('reg.exe', ['query', root, '/s'], {
       encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024
     });
-    const keys = [...(result.stdout || '').matchAll(/^HKEY[^\\r\\n]+/gm)].map(match => match[0]);
+    const keys = [...(result.stdout || '').matchAll(/^HKEY[^\r\n]+/gm)].map(match => match[0]);
     for (const key of keys) {
       const displayName = queryRegistryValue(key, 'DisplayName')
-        .match(/DisplayName\\s+REG_SZ\\s+(.+)/i)?.[1]?.trim();
+        .match(/DisplayName\s+REG_SZ\s+(.+)/i)?.[1]?.trim();
       if (!displayName || !/^Social Atlas$/i.test(displayName)) continue;
 
       const location = queryRegistryValue(key, 'InstallLocation')
-        .match(/InstallLocation\\s+REG_SZ\\s+(.+)/i)?.[1]?.trim().replace(/^"|"$/g, '');
+        .match(/InstallLocation\s+REG_SZ\s+(.+)/i)?.[1]?.trim().replace(/^"|"$/g, '');
       const icon = queryRegistryValue(key, 'DisplayIcon')
-        .match(/DisplayIcon\\s+REG_SZ\\s+(.+?Social Atlas\\.exe)/i)?.[1]?.trim().replace(/^"|"$/g, '');
+        .match(/DisplayIcon\s+REG_SZ\s+(.+?Social Atlas\.exe)/i)?.[1]?.trim().replace(/^"|"$/g, '');
       const candidates = [
         icon,
         location ? path.join(location, 'Social Atlas.exe') : null
